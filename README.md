@@ -104,7 +104,7 @@ curl -o label.png http://127.0.0.1:8092/api/graphics/tasks/demo-label-001/artifa
 
 设置 `OSS_ENABLED=true`、`OSS_ENDPOINT`、`OSS_BUCKET`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` 后，生成文件同时上传 OSS。凭据只从服务端环境读取，不由 MES 请求传入。
 
-返回 `artifact.objectName`，MES 可按自己的 OSS 权限读取。API 下载地址为相对路径，不包含签名 URL。自动清理只删除本地缓存和任务状态，**不会删除 OSS 对象**；请按业务需要配置 OSS 生命周期。不要在任务结果过期后复用旧编号覆盖业务仍在使用的 OSS 对象。
+上传成功后返回 `artifact.objectName`。使用阿里云区域端点时还会返回 `artifact.ossUrl`，使用实际上传的 Bucket 和对象键生成 HTTPS 地址。该地址不含签名，读取仍受 Bucket 权限控制。API 下载路径仍为相对路径。自动清理只删除本地缓存和任务状态，**不会删除 OSS 对象**；请按业务需要配置 OSS 生命周期。不要在任务结果过期后复用旧编号覆盖业务仍在使用的 OSS 对象。
 
 ## 验证
 

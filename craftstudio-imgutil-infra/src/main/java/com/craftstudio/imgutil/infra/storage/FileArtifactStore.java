@@ -8,6 +8,7 @@ import com.craftstudio.imgutil.infra.config.GraphicsProperties;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Component;
 import org.springframework.context.annotation.DependsOn;
+import java.net.URI;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.HexFormat;
@@ -19,6 +20,8 @@ import java.util.regex.Pattern;
 public class FileArtifactStore implements ArtifactStore {
     private static final Pattern ARTIFACT_FILENAME = Pattern.compile(
             "(?:result|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\\.(?:png|svg)");
+    private static final Pattern REGIONAL_OSS_ENDPOINT = Pattern.compile(
+            "(oss-[a-z0-9-]+?)(?:-internal)?\\.aliyuncs\\.com", Pattern.CASE_INSENSITIVE);
     private final GraphicsProperties properties;
     private final Path artifacts, temporary;
     private final OSS oss;
@@ -51,14 +54,27 @@ public class FileArtifactStore implements ArtifactStore {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (var input = Files.newInputStream(target)) { byte[] buffer = new byte[8192]; int n; while ((n = input.read(buffer)) >= 0) digest.update(buffer, 0, n); }
         String objectName = null;
+        String ossUrl = null;
         if (oss != null && result.publishToOss()) {
             objectName = key(id, filename);
             ObjectMetadata metadata = new ObjectMetadata(); metadata.setContentType(result.mediaType()); metadata.setContentLength(Files.size(target));
             try (var input = Files.newInputStream(target)) { oss.putObject(properties.oss().bucket(), objectName, input, metadata); }
+            ossUrl = publicOssUrl(properties.oss(), objectName);
         }
         return new Artifact(filename, result.mediaType(), Files.size(target), HexFormat.of().formatHex(digest.digest()),
                 result.width(), result.height(), result.unit(), primaryArtifact ? "/api/graphics/tasks/" + id + "/artifact" : null,
-                objectName, result.assets());
+                objectName, ossUrl, result.assets());
+    }
+
+    static String publicOssUrl(GraphicsProperties.Oss config, String objectName) throws java.net.URISyntaxException {
+        String endpoint = config.endpoint();
+        URI uri = URI.create(endpoint.contains("://") ? endpoint : "https://" + endpoint);
+        String host = uri.getHost();
+        if (host == null) return null;
+        var regional = REGIONAL_OSS_ENDPOINT.matcher(host);
+        if (!regional.matches()) return null;
+        String publicHost = config.bucket() + "." + regional.group(1) + ".aliyuncs.com";
+        return new URI("https", publicHost, "/" + objectName, null).toASCIIString();
     }
     @Override public Path resolve(String id, String filename) {
         validate(id);
