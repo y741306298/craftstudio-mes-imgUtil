@@ -15,6 +15,7 @@ import java.util.List;
 
 /** One worker, one deadline and one callback for every asset and mark of a piece. */
 final class SplicePieceRenderer {
+    private static final Color COVERED_EDGE_GRAY = new Color(128, 128, 128);
     private static final List<String> ASSETS = List.of("dark-horizontal", "dark-vertical", "stripe-horizontal",
             "stripe-vertical", "yellow-horizontal", "yellow-vertical", "gray-horizontal", "gray-vertical");
     private final RenderLimits limits;
@@ -83,9 +84,9 @@ final class SplicePieceRenderer {
     private BufferedImage image(SpliceRasterKernel kernel, String key, String text) {
         if (key.equals("dark-horizontal")) return kernel.createStripeImage(6, 1, Color.BLACK);
         if (key.equals("dark-vertical")) return kernel.createStripeImage(1, 6, Color.BLACK);
-        BufferedImage source = key.startsWith("stripe-") ? kernel.createStripeImage(6, 1, new Color(204,204,204))
+        BufferedImage source = key.startsWith("stripe-") ? kernel.createStripeImage(6, 1, COVERED_EDGE_GRAY)
                 : kernel.createTextImage(Math.max(24D, text.length() * 8D), 8D, text,
-                        key.startsWith("yellow-") ? new Color(255,255,204) : new Color(204,204,204));
+                        key.startsWith("yellow-") ? new Color(255,255,204) : COVERED_EDGE_GRAY);
         if (!key.endsWith("vertical")) return source;
         // Match the existing TRANSFORM operation, including its rounding and translation.
         double radians = Math.toRadians(90), sin = Math.abs(Math.sin(radians)), cos = Math.abs(Math.cos(radians));
