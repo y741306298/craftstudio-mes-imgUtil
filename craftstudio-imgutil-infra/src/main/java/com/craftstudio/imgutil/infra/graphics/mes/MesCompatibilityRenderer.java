@@ -10,7 +10,6 @@ import java.awt.*;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.OutputStream;
-import java.math.BigDecimal;
 import java.util.Set;
 
 @Component
@@ -44,10 +43,7 @@ public class MesCompatibilityRenderer {
         if(svg.supports(spec.operation()))return svg.render(spec,output);
         Params p=new Params(spec.parameters());
         LegacySupport kernel=switch(spec.operation()) {
-            case "CIRCLE_TAG" -> new CircleQrLayoutBuildServiceKernel();
-            case "CROSS_TAG" -> new CrossQrLayoutBuildServiceKernel();
-            case "DOUBLE_TAG" -> new DoubleSideMountingLayoutBuildServiceKernel();
-            case "CAIFU_TAG" -> new CaifuTagKernel();
+            case "CIRCLE_TAG", "CROSS_TAG", "DOUBLE_TAG", "CAIFU_TAG" -> new TagStripKernel();
             case "SPLICE_TEXT","STRIPES_PX" -> new SpliceRasterKernel();
             case "MARK_TEXT","MARK_TWO_LINES" -> new SpliceMarkKernel();
             case "LIUBAI_BORDER","LIUBAI_TAG" -> new LiubaiRasterKernel(p);
@@ -56,10 +52,7 @@ public class MesCompatibilityRenderer {
         kernel.configure(limits);
         try(kernel) {
             BufferedImage image=switch(spec.operation()) {
-                case "CIRCLE_TAG" -> ((CircleQrLayoutBuildServiceKernel)kernel).render(p.text("businessId"),p.text("manufacturerMetaId"),p.text("typesettingId"),p.text("elementA"),p.strings("elementAExtInfos"),p.text("commonOrderId"),p.text("elementB"),p.text("qrDataUri"),decimal(p,"stripWidth"),BigDecimal.valueOf(p.number("tagContentMaxWidth",p.number("stripWidth",1))),decimal(p,"stripHeight"),p.bool("rotate180",false),p.bool("hasRedoProductionPiece",false));
-                case "CROSS_TAG" -> ((CrossQrLayoutBuildServiceKernel)kernel).render(p.text("businessId"),p.text("manufacturerMetaId"),p.text("typesettingId"),p.text("elementA"),p.strings("elementAExtInfos"),p.text("commonOrderId"),p.text("elementB"),p.text("qrDataUri"),decimal(p,"stripWidth"),BigDecimal.valueOf(p.number("tagContentMaxWidth",p.number("stripWidth",1))),decimal(p,"stripHeight"),p.bool("rotate180",false),p.bool("hasRedoProductionPiece",false));
-                case "DOUBLE_TAG" -> ((DoubleSideMountingLayoutBuildServiceKernel)kernel).render(p.text("businessId"),p.text("manufacturerMetaId"),p.text("typesettingId"),p.text("elementA"),p.strings("elementAExtInfos"),p.text("commonOrderId"),p.text("elementB"),p.text("qrDataUri"),decimal(p,"stripWidth"),decimal(p,"stripHeight"),p.bool("rotate180",false));
-                case "CAIFU_TAG" -> ((CaifuTagKernel)kernel).render(p.text("elementA"),p.integer("stripWidth",1),p.bool("rotate180",false));
+                case "CIRCLE_TAG", "CROSS_TAG", "DOUBLE_TAG", "CAIFU_TAG" -> ((TagStripKernel) kernel).render(spec.operation(), p);
                 case "SPLICE_TEXT" -> ((SpliceRasterKernel)kernel).createTextImage(p.number("width",1),p.number("height",1),p.text("text"),new Color(p.integer("color",Color.WHITE.getRGB()),true));
                 case "STRIPES_PX" -> ((SpliceRasterKernel)kernel).createStripeImage((int)Math.ceil(p.number("width",1)),(int)Math.ceil(p.number("height",1)),new Color(p.integer("color",Color.BLACK.getRGB()),true));
                 case "MARK_TEXT" -> ((SpliceMarkKernel)kernel).createSingleLineTextImage(p.integer("width",1),p.integer("height",1),p.text("text"),new Color(p.integer("color",Color.WHITE.getRGB()),true));
@@ -76,7 +69,6 @@ public class MesCompatibilityRenderer {
             return new RenderResult("image/png","png",image.getWidth(),image.getHeight(),"px");
         }
     }
-    private BigDecimal decimal(Params p,String key){return BigDecimal.valueOf(p.number(key,1));}
     private BufferedImage black(LegacySupport k,Params p){
         var image=k.newCanvas((int)Math.ceil(p.number("width",1)),(int)Math.ceil(p.number("height",1)),BufferedImage.TYPE_INT_RGB);
         var g=image.createGraphics();try{g.setColor(Color.BLACK);g.fillRect(0,0,image.getWidth(),image.getHeight());}finally{g.dispose();}return image;

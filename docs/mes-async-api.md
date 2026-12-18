@@ -189,8 +189,8 @@ MES 根据回调中的 artifact.objectName/width/height 继续业务。只有需
 | TRANSFORM | sourceTaskId、angle、cropWidth；仅处理图形服务自己的已成功 PNG；rounding 可为 FLOOR |
 | LIUBAI_BORDER | 原尺寸 mm、四边边距、strokeScale、innerBorder、dashedInset、borderColor；沿用 36 DPI |
 | LIUBAI_TAG | text、edgeSize(mm)、colors(ARGB数组)、fontScale；沿用 300 DPI、分段颜色、原字号规则 |
-| CIRCLE_TAG / CROSS_TAG / DOUBLE_TAG | elementA、elementAExtInfos、commonOrderId、elementB、qrDataUri、stripWidth/stripHeight(mm)、rotate180；圆/十字另有 tagContentMaxWidth、hasRedoProductionPiece |
-| CAIFU_TAG | elementA、stripWidth(mm)、rotate180，保留开背文字坐标 |
+| CIRCLE_TAG / CROSS_TAG / DOUBLE_TAG | elementA、elementAExtInfos（纯文本数组）、elementAExtRedRanges（标红范围数组，每项为 [字段下标, UTF-16 起点, UTF-16 终点]，从 0 开始，左闭右开）、commonOrderId、elementB、qrDataUri、stripWidth/stripHeight(mm)、rotate180、hasRedoProductionPiece。圆/十字另有 tagContentMaxWidth |
+| CAIFU_TAG | elementA、stripWidth(mm)、rotate180、hasRedoProductionPiece，保留开背文字坐标 |
 | SUBLIMATION_BORDER | width/height(mm)，沿用 36 DPI、最长边 4096px 和 2mm 黑边 |
 | NESTING_MARKER / NESTING_MARKER_SVG | width、height=6、left，保留分隔线右侧 30mm 留白 |
 | SVG_MASK / SVG_SAVE | 矩形蒙版生成 / 最终 SVG 验证保存 |
@@ -202,6 +202,8 @@ MES 根据回调中的 artifact.objectName/width/height 继续业务。只有需
 | SUB_CLEAN / SVG_REMOVE_SPLICE | 清理镜像工艺标记，保留排版位置和原图组 |
 | NESTED_MIRROR_CLEAN | 排版回调传入 source 和 sublimation，按旧 MES 规则清理拼接标记及热升华标记。保留原样式，内容变化时上传一次 OSS。MES 用回调中的 sha256 判断是否复用原地址。 |
 | SVG_RESIZE / SVG_REDO_ID | 材料根尺寸调整、重做首个匹配 ID 替换 |
+
+印版文字条的 `hasRedoProductionPiece` 默认为 `false`，传 `true` 时在文字开头绘制一次红色“重做”。MES 将材料、辅料等文字与颜色分开传输。例如 `["材料：哑膜"]` 对应的标红范围是 `[[0,0,2],[0,3,5]]`，中间的全角冒号保持黑色。旧请求省略 `elementAExtRedRanges` 时，imgUtil 会解析同一字段内的多组 `<font>` 标记。升级时先部署 imgUtil，再部署 MES。
 
 双面对裱的固定箭头作为独立 forme mark 提交（elementG），不会再放入 DOUBLE_TAG.qrDataUri。为兼容旧 MES，图形服务遇到旧版本使用的固定 basetag-leftarrow.png / basetag-rightarrow.png 地址时沿用原标签行为：跳过二维码位绘制，保留独立箭头 mark，不下载远程图片。其他 URL 仍不作为二维码输入；PNG data URI 和 qr-content 输入继续支持。圆形/十字标签继续传真实二维码内容。
 

@@ -1,5 +1,8 @@
 FROM maven:3.9.9-eclipse-temurin-22 AS build
 WORKDIR /build
+# The label tests render the same Chinese text as the runtime image.
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig \
+    && rm -rf /var/lib/apt/lists/*
 COPY . .
 RUN mvn -B -ntp verify
 
