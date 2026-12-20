@@ -40,6 +40,61 @@ class GraphicsCallbackDispatcherTest {
     @AfterEach void close(){dispatcher.close();server.stop(0);}
     private void register(){callbacks.register("task",new CallbackConfig("http://127.0.0.1:"+server.getAddress().getPort()+"/callback",Map.of("workflowId","workflow","taskId","task")));}
     private GraphicsJob success(){return new GraphicsJob("task","hash",JobStatus.SUCCEEDED,1,2,new Artifact("result.png","image/png",3,"hash",8,3,"px","/api/graphics/tasks/task/artifact","imgutil/task/result.png"),null,null);}
+    @Test void rebuildsPendingIndexAndClaimsDueCallbacksOnlyOnce() throws Exception {
+        register();
+        CallbackDelivery current = callbacks.find("task").orElseThrow();
+        callbacks.save(new CallbackDelivery("old", current.config(), 1, 0, "DELIVERED", null));
+        callbacks.save(new CallbackDelivery("later", current.config(), 1,
+                System.currentTimeMillis() + 60_000, "PENDING", "retry"));
+        var restored = new FileCallbackRepository(properties, mapper);
+        assertEquals(2, restored.pendingCount());
+        assertEquals(List.of("task"), restored.claimDue(10, 5));
+        assertTrue(restored.claimDue(10, 5).isEmpty());
+        restored.release("task");
+        assertEquals(List.of("task"), restored.claimDue(1, 5));
+        restored.delete("task");
+        restored.release("task");
+        assertEquals(1, restored.pendingCount());
+    }
+
+    @Test void scheduledDeliveryDoesNotWaitForAnotherSlowCallback() throws Exception {
+        var slow = new java.util.concurrent.CountDownLatch(1);
+        var fast = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var responders = java.util.concurrent.Executors.newFixedThreadPool(2);
+        HttpServer target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        target.setExecutor(responders);
+        target.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if (exchange.getRequestURI().getPath().endsWith("slow")) {
+                slow.countDown();
+                try { release.await(5, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+            } else {
+                fast.countDown();
+            }
+            exchange.sendResponseHeaders(200,-1);
+            exchange.close();
+        });
+        target.start();
+        try {
+            for (String id : List.of("slow", "fast")) {
+                jobs.save(new GraphicsJob(id, "hash", JobStatus.FAILED, 1, 2, null, "ERR", "failed"));
+                callbacks.register(id, new CallbackConfig("http://127.0.0.1:" + target.getAddress().getPort() + "/" + id, Map.of()));
+            }
+            dispatcher.dispatch();
+            assertTrue(slow.await(3, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(fast.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            release.countDown();
+            for (int i=0; i<100 && !"DELIVERED".equals(callbacks.find("slow").orElseThrow().status()); i++) Thread.sleep(10);
+            assertEquals("DELIVERED", callbacks.find("slow").orElseThrow().status());
+        } finally {
+            release.countDown();
+            target.stop(0);
+            responders.shutdownNow();
+        }
+    }
+
     @Test void sendsSignedTerminalCallbackWithCustomValueAndDoesNotSendTwice()throws Exception{
         register();jobs.save(success());dispatcher.deliverDue();assertEquals(1,calls.get());
         assertEquals("DELIVERED",callbacks.find("task").orElseThrow().status());

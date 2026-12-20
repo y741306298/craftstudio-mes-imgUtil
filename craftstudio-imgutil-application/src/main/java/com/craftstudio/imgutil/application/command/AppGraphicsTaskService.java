@@ -15,8 +15,8 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.PriorityQueue;
+import org.springframework.beans.factory.annotation.Value;
 import java.util.concurrent.*;
 
 @Service
@@ -28,7 +28,15 @@ public class AppGraphicsTaskService {
     private final GraphicsProperties properties;
     private final CallbackRepository callbacks;
     private final JsonMapper canonicalMapper = JsonMapper.builder().enable(tools.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).build();
-    private final Set<String> executing = new HashSet<>();
+    private record Expiry(String id, long updatedAt) {}
+    private final PriorityQueue<Expiry> expirations = new PriorityQueue<>(Comparator.comparingLong(Expiry::updatedAt));
+    private int maxQueued = 256;
+
+    @Value("${graphics.max-queued:256}")
+    void setMaxQueued(int maximum) {
+        if (maximum < 1) throw new IllegalArgumentException("图形排队上限必须为正数");
+        maxQueued = maximum;
+    }
     private final ThreadPoolExecutor executor;
     private final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1);
 
@@ -46,8 +54,12 @@ public class AppGraphicsTaskService {
                 registerCallback(job.queuedRequest());
                 pending.add(new PendingJob(job.taskId(), job.createdAt()));
             } else if (!job.status().terminal()) {
-                jobs.save(job.transition(JobStatus.FAILED, null, "SERVICE_RESTARTED", "服务重启中断了任务，请使用新的 requestId 重试"));
+                var failed = job.transition(JobStatus.FAILED, null, "SERVICE_RESTARTED", "服务重启中断了任务，请使用新的 requestId 重试");
+                jobs.save(failed);
+                expirations.add(new Expiry(failed.taskId(), failed.updatedAt()));
                 try { artifacts.delete(job.taskId()); } catch (Exception e) { log.warn("清理中断任务失败: {}", job.taskId(), e); }
+            } else {
+                expirations.add(new Expiry(job.taskId(), job.updatedAt()));
             }
         });
         timer.setRemoveOnCancelPolicy(true);
@@ -67,6 +79,8 @@ public class AppGraphicsTaskService {
             return existing.get();
         }
         if (executor.isShutdown()) throw new TaskException(503, "SERVICE_STOPPING", "图形服务正在停止，请稍后重试");
+        // 先检查幂等重放，再拒绝新任务。重启前已经受理的队列始终继续执行。
+        if (queuedCount() >= maxQueued) throw new TaskException(429, "QUEUE_FULL", "图形任务排队已满，请稍后重试");
         renderer.validate(request);
         long now = System.currentTimeMillis();
         GraphicsJob job = new GraphicsJob(request.requestId(), fingerprint, JobStatus.QUEUED, now, now,
@@ -110,7 +124,6 @@ public class AppGraphicsTaskService {
                 GraphicsJob job = find(id);
                 request = job.queuedRequest();
                 jobs.save(job.transition(JobStatus.RUNNING, null, null, null));
-                executing.add(id);
                 started = true;
                 deadline = timer.schedule(() -> timeout(id, worker), properties.taskTimeoutSeconds(), TimeUnit.SECONDS);
             }
@@ -143,7 +156,10 @@ public class AppGraphicsTaskService {
             if (temporary != null) Files.deleteIfExists(temporary);
             if (find(id).status() != JobStatus.SUCCEEDED) artifacts.delete(id);
         } catch (Exception e) { log.warn("清理任务文件失败: {}", id, e); }
-        synchronized (this) { executing.remove(id); }
+        synchronized (this) {
+            GraphicsJob job = find(id);
+            if (job.status().terminal()) expirations.add(new Expiry(id, job.updatedAt()));
+        }
     }
     private synchronized void timeout(String id, Thread worker) {
         GraphicsJob job = find(id);
@@ -160,15 +176,36 @@ public class AppGraphicsTaskService {
     }
     private record LegacyRequest(String requestId,RasterSpec raster,SvgSpec svg,MesSpec mes){}
     @Scheduled(fixedDelayString = "${graphics.cleanup-interval-ms:600000}")
-    public synchronized void cleanupExpired() {
+    public void cleanupExpired() {
         long cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(properties.retentionHours());
-        jobs.forEach(job -> {
-            if (job.status().terminal() && job.updatedAt() < cutoff && !executing.contains(job.taskId())) {
-                try { artifacts.delete(job.taskId()); jobs.delete(job.taskId());if(callbacks!=null)callbacks.delete(job.taskId()); }
-                catch (Exception e) { log.warn("清理过期任务失败: {}", job.taskId(), e); }
+        var retry = new ArrayList<Expiry>();
+        for (;;) {
+            Expiry entry;
+            synchronized (this) {
+                entry = expirations.peek();
+                if (entry == null || entry.updatedAt() >= cutoff) {
+                    expirations.addAll(retry);
+                    return;
+                }
+                expirations.remove();
             }
-        });
+            try {
+                // 回调未结束前保留任务及产物。任务清单最后删除，避免同 ID 新任务被旧清理覆盖。
+                if (callbacks != null && callbacks.find(entry.id()).filter(d -> "PENDING".equals(d.status())).isPresent()) {
+                    retry.add(entry);
+                    continue;
+                }
+                artifacts.delete(entry.id());
+                if (callbacks != null) callbacks.delete(entry.id());
+                jobs.delete(entry.id());
+            } catch (Exception e) {
+                retry.add(entry);
+                log.warn("清理过期任务失败: {}", entry.id(), e);
+            }
+        }
     }
+
+    public int maxQueued() { return maxQueued; }
     public int activeCount() { return executor.getActiveCount(); }
     public int queuedCount() { return executor.getQueue().size(); }
     @PreDestroy public void close() {

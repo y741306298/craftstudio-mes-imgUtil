@@ -84,7 +84,7 @@ curl -o label.png http://127.0.0.1:8092/api/graphics/tasks/demo-label-001/artifa
 | 控制项 | 默认值 |
 | --- | --- |
 | 绘图工作线程 | 2 |
-| 等待队列 | 请求持久化到数据目录 |
+| 等待队列 | 最多 256 个新排队任务，按 `GRAPHICS_MAX_QUEUED` 调整，落盘后受理 |
 | 输入、旋转及累计画布像素 | 无应用层上限 |
 | DPI | 600 |
 | 请求体 / 输出文件 | 1 MiB / 32 MiB |
@@ -92,7 +92,9 @@ curl -o label.png http://127.0.0.1:8092/api/graphics/tasks/demo-label-001/artifa
 | 单任务执行超时 | 30 秒，不含排队时间 |
 | 本地文件及任务保留 | 24 小时，每 10 分钟清理 |
 
-绘图线程忙时，提交返回 `202 / QUEUED`。工作线程空闲后自动领取任务。存储容量由数据卷管理。旧 `graphics.max-storage-bytes`、`graphics.queue-capacity`、`max-dimension` 和 `max-pixels` 配置可从部署配置中删除。capabilities 返回 pixelLimitsEnabled=false，不再返回 maxDimension/maxPixels。
+回调由 4 个独立线程投递。启动时读取磁盘重建待投递索引，此后仅调度到期的待投递任务。清理按到期时间处理，等待回调的文件暂时保留。可用 `GET /api/graphics/capabilities` 查看 `activeTasks`、`queuedTasks`、`maxQueued`、`pendingCallbacks`。
+
+队列满时新任务返回 HTTP 429 和 `Retry-After: 5`。相同参数和编号的已有任务仍可查询，重启前已受理的请求会继续执行。绘图线程忙时，提交返回 `202 / QUEUED`。工作线程空闲后自动领取任务。存储容量由数据卷管理。旧 `graphics.max-storage-bytes`、`graphics.queue-capacity`、`max-dimension` 和 `max-pixels` 配置可从部署配置中删除。capabilities 返回 pixelLimitsEnabled=false，不再返回 maxDimension/maxPixels。
 
 超时会标记 `TIMED_OUT` 并中断工作线程，但 Java AWT、PNG 编码和部分 I/O 不保证立即响应中断；实际工作退出前始终占用原并发槽位，不会因超时不断创建新线程。**最终资源隔离依靠独立 JVM、容器 CPU/内存限额及 OOM 自动退出重启**。首版不提供单任务子进程强制终止。
 

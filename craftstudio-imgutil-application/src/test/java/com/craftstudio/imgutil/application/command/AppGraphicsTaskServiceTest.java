@@ -68,6 +68,33 @@ class AppGraphicsTaskServiceTest {
             assertThrows(IllegalArgumentException.class, () -> service.find("../escape"));
         } finally { release.countDown(); service.close(); store.close(); }
     }
+    @Test void rejectsOnlyNewWorkWhenBacklogged() throws Exception {
+        var props = properties(10);
+        var mapper = new JsonMapper();
+        var repo = new FileJobRepository(props, mapper);
+        var store = new FileArtifactStore(props);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var service = new AppGraphicsTaskService(repo, store, renderer(started, release, false), props, mapper);
+        service.setMaxQueued(1);
+        try {
+            service.submit(request("active", 1));
+            assertTrue(started.await(3, TimeUnit.SECONDS));
+            service.submit(request("waiting", 1));
+            assertEquals(JobStatus.QUEUED, service.submit(request("waiting", 1)).status());
+            assertEquals(429, assertThrows(TaskException.class, () -> service.submit(request("busy", 1))).status());
+            assertTrue(repo.find("busy").isEmpty());
+            release.countDown();
+            await(service, "waiting", JobStatus.SUCCEEDED);
+            service.submit(request("busy", 1));
+            await(service, "busy", JobStatus.SUCCEEDED);
+        } finally {
+            release.countDown();
+            service.close();
+            store.close();
+        }
+    }
+
     @Test void timedOutWorkerKeepsItsSlotUntilItActuallyExits() throws Exception {
         var props = properties(1); var mapper = new JsonMapper(); var repo = new FileJobRepository(props, mapper); var store = new FileArtifactStore(props);
         var started = new CountDownLatch(1); var release = new CountDownLatch(1);

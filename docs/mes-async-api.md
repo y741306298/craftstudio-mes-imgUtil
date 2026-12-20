@@ -32,6 +32,10 @@ sequenceDiagram
 
 MES 使用有限后台线程等待结果回调，不再 GET 轮询图形任务状态。后台线程等待期间仍占用工作流槽位，HTTP 业务请求和回调接收线程不等待绘图。结果先存入 MongoDB，再通过 Redis Pub/Sub 唤醒对应实例；通知丢失时，在等待期限结束后从持久化收件箱再读取一次。服务故障不会回退到 MES 本地绘图。
 
+普通排版和规范化排版受理时先做只读预检，再在来源锁内复核。MES 创建 `PREPARING` 工作流，按零件原子划转“待排版”到“排版中”，保存占用凭据和 `layout_processing` 排版记录，最后才发布为 `QUEUED`。在这之前后台不能领取。工作线程复用同一排版记录，核对凭据后准备图形，不重复扣减。来源印版的剩余数量仍在后台提交前扣减。
+
+排版算法接单后，工作流的 `status=SUCCEEDED` 和 `result.status=SUBMITTED` 表示已提交。用 `layoutId` 查询排版记录，算法回调后再按排版状态展示结果。图形准备失败、未提交时超时或只含零件的排版被算法明确拒绝时，按工作流凭据回退。若交接结果不确定或已扣减来源印版，保留占用并进入 `RECOVERY_REQUIRED`，先按排版号核对算法调用、回调和零件数量。已进入提交的待核对任务禁止直接重试。
+
 ## 二、已有接口变化
 
 以下接口保留原请求体与 MES Authorization 鉴权：
@@ -50,23 +54,24 @@ MES 使用有限后台线程等待结果回调，不再 GET 轮询图形任务�
 
 批量确认路径分别为 `/confirmLayout/batch` 和 `/confirmPrint/batch`（同一 typesetting 前缀）。下面给出新增查询接口。回调成功只表示已持久化接收，不表示回调处理已经完成。重复回调按内容幂等，失败工作流不会因同一回调重发而重复执行，应查询后手动重试。
 
-排版类接收示例：
+普通 `toLayout` 和 `typesettingResult/toLayout`（按零件或按 `orderId` 提交） 返回 HTTP 202 时，客户端应优先判断 `accepted`。收到以下响应后展示“排版已受理”，按 `graphicsTaskId` 查询进度，不要因为 `success=false` 重复提交。其他确认类接口保留原响应格式。
 
 ```json
 {
-  "code": 200,
-  "message": "success",
+  "code": 202,
+  "message": "已受理并锁定零件，等待排版算法提交结果",
   "data": {
-    "success": true,
+    "success": false,
     "accepted": true,
     "status": "QUEUED",
+    "layoutId": "LAYOUT202612182305166443",
     "graphicsTaskId": "1eaa39a4-a331-4284-91ad-764cffcf22f9",
-    "message": "图形工作流已接收，请查询工作流状态；尚未完成排版或制版"
+    "message": "已受理并锁定零件，等待排版算法提交结果"
   }
 }
 ```
 
-注意区分 HTTP 状态 202、MES 响应包装 code=200、data.success=true：此时只代表接收成功。新增 data.accepted=true 和 data.status=QUEUED/RUNNING 明确表示尚未完成；前端必须继续查询 graphicsTaskId，不能立即提示“已完成排版/已下发打印”。兼容原 code=200 包装，最终业务结果以工作流 status/result/error 为准；查询接口 HTTP 200 仅表示查询成功。
+升级时先让客户端兼容新旧响应，再切换 MES。停止旧版 MES 消费者后再允许新版入口接收排版，防止旧线程二次占用。新版可以领取升级前没有 `layoutId` 的旧任务。建议一次用户操作固定使用同一个 `X-Graphics-Request-Id`，收到 429 时按 `Retry-After` 重试。
 
 入队前已统一执行只读业务预检：toLayout 的来源/数量/工厂归属、材料/工艺一致性、容器内缩及零件能否放入所选规格；确认排版/打印的记录、状态、模式、SVG/尺寸及设备存在性；重做的正数数量、零件存在性及待排版节点。批量请求先校验所有条目，任一已知错误都返回 HTTP 400，不创建父工作流。预检不占用数量、不写 Redis、不生成图形或提交算法；使用副本计算内缩，不改变原请求。后台执行仍在原锁内重新校验，排队后数据变化、绘图或算法故障仍会导致后续 FAILED。
 
@@ -103,11 +108,12 @@ Authorization: Bearer {MES登录令牌}
 
 | 状态 | 含义 |
 | --- | --- |
+| PREPARING / CANCELLING | 正在写入占用或补偿回退 |
 | QUEUED | 已持久化，等待工作线程 |
 | RUNNING | 后台执行中，包括等待 imgUtil |
 | SUCCEEDED | 本阶段业务执行完成；后续排版/制版回调另行查询 |
 | FAILED | 图形或业务校验失败，error 为原因 |
-| RECOVERY_REQUIRED | 执行实例失联，可能已产生部分业务写入，需核对后重试 |
+| RECOVERY_REQUIRED | 超时、失联或提交结果不确定，需人工核对 |
 
 建议前端每 1–2 秒查询，设置页面等待上限，允许关闭页面后重新进入查询。工作流 payload、内部 owner 和凭据不在查询接口返回。
 
@@ -126,13 +132,15 @@ POST /api/manufacturerSide/graphics/workflows/{graphicsTaskId}/retry?manufacture
 Authorization: Bearer {MES登录令牌}
 ```
 
-仅 FAILED 或 RECOVERY_REQUIRED 可重试，返回 HTTP 202 和新的工作流描述。旧任务保留。**先核对订单/印版当前状态及已有结果；批量请求只重提失败项，避免重新执行已成功项。** 原有生产状态锁和过期回调校验继续生效。
+对于排版，只有 FAILED 或尚未进入算法交接的 RECOVERY_REQUIRED 可以请求重试，返回 HTTP 202 和新的工作流描述。旧任务保留。**先核对订单/印版当前状态及已有结果；批量请求只重提失败项，避免重新执行已成功项。** 原有生产状态锁和过期回调校验继续生效。
 
 工作流排队数据保存在 MongoDB，MES 重启后 QUEUED 会继续领取。RUNNING 采用 120 秒租约、每 15 秒续租；失联任务转为 RECOVERY_REQUIRED，不盲目重放可能已提交的生产写入。终态工作流保留 7 天后由 MongoDB TTL 清理。
 
-通过业务预检的工作流直接写入 MongoDB，原 `graphics.workflow.capacity` 配置已停用。MES 工作线程仍受 `graphics.workflow.workers` 限制。实际绘图请求由 imgUtil 持久化排队，存储容量由 imgUtil 的数据卷管理。
+每个 MES 实例独立调度排版、制版和打印、预处理、算法回调四类工作。默认线程数分别为 2、2、1、1。排版和制版分别使用 `graphics.workflow.workers` 个线程。普通业务队列按类别统计 MongoDB 中的 PREPARING 和 QUEUED，默认 500 条时新请求返回 HTTP 429。此限制为准入检查，多实例同时接收时可能少量超出。下游回调仍持久化接收。每分钟按队列输出积压量、活跃线程及上限。运行期限从领取开始计算，默认 15 分钟，续租不会延长。超时后中断线程，未退出的代码仍会占用线程。
 
-提交或回调超时、图形错误结果会使 MES 工作流失败，按原重试接口使用新工作流编号重试。算法错误回调仍按“已持久化接收”返回2xx，后台处理后工作流记录 FAILED 及错误原因；蒙版处理落库失败状态也不会再被包装成 SUCCEEDED。重新投递同一失败回调只确认接收，不自动再次生成生产片。
+imgUtil 的 `GET /api/graphics/capabilities` 提供 `activeTasks`、`queuedTasks`、`maxQueued` 和 `pendingCallbacks`。图形服务按 `graphics.max-queued` 限制新任务，默认 256。排查回调时从 MES 日志或 `graphics_callback_inbox` 按工作流编号找到图形任务编号，再查询 `GET /api/graphics/tasks/{taskId}/callback`。
+
+图形准备失败时查看工作流 error 和排版记录 remark，核对完成后按重试接口使用新工作流编号。算法错误回调仍按“已持久化接收”返回2xx，后台处理后工作流记录 FAILED 及错误原因；蒙版处理落库失败状态也不会再被包装成 SUCCEEDED。重新投递同一失败回调只确认接收，不自动再次生成生产片。
 
 图形服务会持久化回调投递状态，包括绘图失败、超时和服务重启中断的结果。每次投递失败后依次等待 5 秒、10 秒、30 秒、1 分钟、5 分钟，首次投递加 5 次重试最多投递 6 次。收到 HTTP 2xx 后结束投递，全部失败后标记为 `FAILED`。重试发送同一个绘图结果。
 
@@ -288,9 +296,15 @@ graphics:
     api-key: ${GRAPHICS_API_KEY}
     artifact-base-url: https://your-bucket.oss-cn-hangzhou.aliyuncs.com
     wait-timeout-ms: 180000
+  http:
+    connect-timeout-ms: 5000
+    read-timeout-ms: 30000
   workflow:
     workers: 2
     poll-ms: 500
+    max-queued: 500
+    execution-timeout-ms: 900000
+    metrics-ms: 60000
 ```
 
 新配置优先使用 external.api.generateGraphicsUrl；未设置时兼容旧 graphics.imgutil.base-url 拼接 /api/graphics/tasks。external.callbackApi.generate_graphics 必填，必须能从图形服务访问，不能误填图形服务自己的回环地址。原 graphics.imgutil.poll-interval-ms 已移除、不再生效，wait-timeout-ms 现在表示回调等待期限。

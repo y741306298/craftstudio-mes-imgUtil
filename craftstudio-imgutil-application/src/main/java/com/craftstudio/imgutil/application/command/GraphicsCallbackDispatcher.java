@@ -15,7 +15,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Persistent retryable callback outbox, separate from rendering worker slots. */
 @Service
@@ -29,33 +28,43 @@ public class GraphicsCallbackDispatcher {
     private final GraphicsProperties properties;
     private final JsonMapper mapper;
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build();
-    private final ExecutorService worker=Executors.newSingleThreadExecutor(Thread.ofPlatform().name("graphics-callback").factory());
-    private final AtomicBoolean busy=new AtomicBoolean();
+    private final ThreadPoolExecutor worker = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(16), Thread.ofPlatform().name("graphics-callback-", 0).factory());
     public GraphicsCallbackDispatcher(CallbackRepository callbacks,JobRepository jobs,GraphicsProperties properties,JsonMapper mapper){this.callbacks=callbacks;this.jobs=jobs;this.properties=properties;this.mapper=mapper;}
     public record Result(String taskId,Artifact artifact){}
     public record Payload(String id,String status,Result result,String error,String errorCode,Object callbackCustomValue){}
     @Scheduled(fixedDelayString="${graphics.callback-dispatch-ms:1000}")
-    public void dispatch(){
-        if(!busy.compareAndSet(false,true))return;
-        try{worker.execute(()->{try{deliverDue();}catch(Exception e){log.error("图形回调调度失败",e);}finally{busy.set(false);}});}
-        catch(RejectedExecutionException e){busy.set(false);}
+    public void dispatch() {
+        for (String id : callbacks.claimDue(worker.getQueue().remainingCapacity(), RETRY_DELAYS.size())) {
+            try {
+                worker.execute(() -> process(id));
+            } catch (RejectedExecutionException e) {
+                callbacks.release(id);
+            }
+        }
     }
-    public void deliverDue(){
-        int[] processed={0};
-        callbacks.forEach(delivery->{
-            if (processed[0] >= 16 || !"PENDING".equals(delivery.status())) return;
-            // A pending record from before the retry limit changed may already be exhausted.
+
+    public void deliverDue() {
+        callbacks.claimDue(16, RETRY_DELAYS.size()).forEach(this::process);
+    }
+
+    private void process(String id) {
+        try {
+            var delivery = callbacks.find(id).orElse(null);
+            if (delivery == null || !"PENDING".equals(delivery.status())) return;
             if (delivery.attempts() > RETRY_DELAYS.size()) {
-                processed[0]++;
                 saveFailure(delivery, delivery.attempts(), delivery.lastError());
                 return;
             }
-            if (delivery.nextAttemptAt() > System.currentTimeMillis()) return;
-            var job=jobs.find(delivery.taskId());
-            if(job.isEmpty()||!job.get().status().terminal())return;
-            processed[0]++;deliver(delivery,job.get());
-        });
+            var job = jobs.find(id);
+            if (job.isPresent() && job.get().status().terminal()) deliver(delivery, job.get());
+        } catch (RuntimeException ex) {
+            log.error("图形回调调度失败: taskId={}", id, ex);
+        } finally {
+            callbacks.release(id);
+        }
     }
+
     private void deliver(CallbackDelivery delivery,GraphicsJob job){
         int attempts=delivery.attempts()+1;
         try{

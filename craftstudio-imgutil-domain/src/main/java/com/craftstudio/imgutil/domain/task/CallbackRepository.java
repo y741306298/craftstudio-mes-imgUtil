@@ -2,12 +2,14 @@ package com.craftstudio.imgutil.domain.task;
 
 import com.craftstudio.imgutil.domain.graphics.CallbackConfig;
 import java.util.Optional;
-import java.util.function.Consumer;
+import java.util.List;
 
 public interface CallbackRepository {
     void register(String id,CallbackConfig config);
     Optional<CallbackDelivery> find(String id);
     void save(CallbackDelivery delivery);
     void delete(String id);
-    void forEach(Consumer<CallbackDelivery> action);
+    List<String> claimDue(int limit, int maxRetries);
+    void release(String id);
+    int pendingCount();
 }

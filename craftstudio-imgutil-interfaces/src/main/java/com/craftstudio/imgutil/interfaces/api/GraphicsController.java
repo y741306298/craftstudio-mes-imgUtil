@@ -51,6 +51,8 @@ public class GraphicsController {
                 "pixelLimitsEnabled", false, "maxDpi", properties.maxDpi(),
                 "activeTasks", tasks.activeCount(), "queuedTasks", tasks.queuedCount(),
                 "fonts", GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames(),"mesCompatibilityVersion",1,"callbackProtocolVersion",1));
+        capabilities.put("maxQueued", tasks.maxQueued());
+        capabilities.put("pendingCallbacks", callbacks.pendingCount());
         capabilities.put("spliceMarksBatchVersion", 1);
         capabilities.put("splicePieceVersion", 1);
         return ApiResponse.success(capabilities);

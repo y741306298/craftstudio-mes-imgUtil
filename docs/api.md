@@ -22,6 +22,8 @@
 
 生产 MES 使用主动回调：在同一请求增加 `callbackConfig: {callbackUrl, callbackCustomValue}`。图形服务完成后签名 POST 最终结果；成功或失败都回调，投递失败按 5 秒、10 秒、30 秒、1 分钟、5 分钟的间隔最多重试 5 次并持久化状态。MES 回调格式和验签规则见 [异步接口文档](mes-async-api.md)。以下 GET 查询说明用于人工排障或未配置回调的独立调用方。
 
+通过 `GET /api/graphics/capabilities` 查询 `activeTasks`、`queuedTasks`、`maxQueued`、`pendingCallbacks`。队列达到 `graphics.max-queued`（默认 256）后，新提交返回 HTTP 429、`QUEUE_FULL` 和 `Retry-After: 5`。已受理请求的幂等重放不受队列限制。
+
 状态为 `QUEUED → RUNNING → SUCCEEDED / FAILED / TIMED_OUT`。服务先持久化请求，再返回 `HTTP 202 / QUEUED`。重启后继续处理包含请求体的排队任务，重启中断的执行中任务转为 `FAILED`。未配置回调的客户端可每隔 0.5–2 秒查询一次并设置整体截止时间。重复提交时必须保持参数一致，幂等保留期与任务保留期相同。
 
 成功结果：
