@@ -211,6 +211,8 @@ MES 根据回调中的 artifact.objectName/width/height 继续业务。只有需
 | NESTED_MIRROR_CLEAN | 排版回调传入 source 和 sublimation，按旧 MES 规则清理拼接标记及热升华标记。保留原样式，内容变化时上传一次 OSS。MES 用回调中的 sha256 判断是否复用原地址。 |
 | SVG_RESIZE / SVG_REDO_ID | 材料根尺寸调整、重做首个匹配 ID 替换 |
 
+规范化印版的 `CIRCLE_TAG` 传 `normalizedSide=FRONT` 或 `BACK`。15 mm 标签条内，10 × 10 mm 二维码和文字分别按自身高度居中。正文 `elementA` 正面黑色、反面蓝色。省略 `normalizedSide` 时沿用普通圆码标签的尺寸和定位。先部署 imgUtil，再部署 MES。
+
 印版文字条的 `hasRedoProductionPiece` 默认为 `false`，传 `true` 时在文字开头绘制一次红色“重做”。MES 将材料、辅料等文字与颜色分开传输。例如 `["材料：哑膜"]` 对应的标红范围是 `[[0,0,2],[0,3,5]]`，中间的全角冒号保持黑色。旧请求省略 `elementAExtRedRanges` 时，imgUtil 会解析同一字段内的多组 `<font>` 标记。升级时先部署 imgUtil，再部署 MES。
 
 双面对裱的固定箭头作为独立 forme mark 提交（elementG），不会再放入 DOUBLE_TAG.qrDataUri。为兼容旧 MES，图形服务遇到旧版本使用的固定 basetag-leftarrow.png / basetag-rightarrow.png 地址时沿用原标签行为：跳过二维码位绘制，保留独立箭头 mark，不下载远程图片。其他 URL 仍不作为二维码输入；PNG data URI 和 qr-content 输入继续支持。圆形/十字标签继续传真实二维码内容。

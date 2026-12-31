@@ -2,6 +2,10 @@ package com.craftstudio.imgutil.infra.graphics.mes;
 
 import com.craftstudio.imgutil.domain.graphics.MesSpec;
 import com.craftstudio.imgutil.infra.graphics.RenderLimits;
+import com.google.zxing.BinaryBitmap;
+import com.google.zxing.RGBLuminanceSource;
+import com.google.zxing.common.HybridBinarizer;
+import com.google.zxing.qrcode.QRCodeReader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -74,6 +78,57 @@ class TagStripKernelTest {
         assertTrue(hasColor(image, Color.BLACK, 0, mmToPx(55)));
         assertTrue(hasColor(image, Color.RED, mmToPx(85), w));
         assertEquals(!op.equals("DOUBLE_TAG"), hasColor(image, Color.BLUE, 0, w));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FRONT", "BACK"})
+    void normalizedStripCentersTenMillimeterQrAndVisibleText(String side) throws Exception {
+        var params = new HashMap<String, Object>();
+        params.put("stripWidth", 200);
+        params.put("stripHeight", 15);
+        params.put("normalizedSide", side);
+        params.put("rotate180", true);
+        params.put("elementA", "35  箱A  1/1  101.plt");
+        params.put("qrDataUri", "qr-content:MTAxLnBsdA==");
+        BufferedImage image = render("CIRCLE_TAG", params);
+        int boundary = image.getWidth() - mmToPx(60);
+        var qr = image.getSubimage(boundary, 0, image.getWidth() - boundary, image.getHeight());
+        var bounds = inkBounds(qr);
+        assertEquals(mmToPx(10), bounds.width);
+        assertEquals(mmToPx(10), bounds.height);
+        assertEquals(qr.getHeight() / 2.0, bounds.getCenterY(), 0.5);
+        int w = qr.getWidth(), h = qr.getHeight();
+        var pixels = new RGBLuminanceSource(w, h, qr.getRGB(0, 0, w, h, null, 0, w));
+        assertEquals("101.plt", new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(pixels))).getText());
+
+        var text = image.getSubimage(0, 0, boundary, h);
+        assertEquals(h / 2.0, inkBounds(text).getCenterY(), 1);
+        assertEquals("FRONT".equals(side), hasColor(text, Color.BLACK, 0, boundary));
+        assertEquals("BACK".equals(side), hasColor(text, Color.BLUE, 0, boundary));
+
+        params.remove("qrDataUri");
+        params.put("elementA", "123456");
+        var plain = render("CIRCLE_TAG", params);
+        assertEquals(h / 2.0, inkBounds(plain).getCenterY(), 1);
+        assertFalse(hasColor(plain, Color.BLACK, boundary, plain.getWidth()));
+        params.put("hasRedoProductionPiece", true);
+        params.put("tagContentMaxWidth", 95);
+        var wrapped = render("CIRCLE_TAG", params);
+        assertTrue(hasColor(wrapped, Color.RED, 0, boundary));
+        assertEquals(h / 2.0, inkBounds(wrapped).getCenterY(), 1);
+    }
+
+    private java.awt.Rectangle inkBounds(BufferedImage image) {
+        var bounds = new java.awt.Rectangle(-1, -1, -1, -1);
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                if (image.getRGB(x, y) != Color.WHITE.getRGB()) {
+                    bounds.add(x, y);
+                    bounds.add(x + 1, y + 1);
+                }
+            }
+        }
+        return bounds;
     }
 
     @Test

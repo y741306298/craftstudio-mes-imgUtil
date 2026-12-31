@@ -47,6 +47,10 @@ final class TagTextRenderer {
     }
 
     static List<Label> labels(Params p, boolean doubleSide) {
+        return labels(p, doubleSide, false);
+    }
+
+    static List<Label> labels(Params p, boolean doubleSide, boolean blueText) {
         List<Label> labels = new ArrayList<>();
         if (p.bool("hasRedoProductionPiece", false)) {
             labels.add(new Label("重做", List.of(new Span(0, 2, Color.RED))));
@@ -56,7 +60,8 @@ final class TagTextRenderer {
         if (!order.isBlank()) {
             labels.add(new Label(order, doubleSide ? List.of() : List.of(new Span(0, order.length(), Color.BLUE))));
         }
-        labels.add(new Label(p.text("elementA"), List.of()));
+        String main = p.text("elementA");
+        labels.add(new Label(main, blueText ? List.of(new Span(0, main.length(), Color.BLUE)) : List.of()));
         List<String> extra = p.strings("elementAExtInfos");
         if (p.values.get("elementAExtRedRanges") instanceof List<?> ranges) {
             // 新版传输纯文本和 [标签下标, 起点, 终点]，下标为 UTF-16 偏移量，终点不包含在内。
@@ -100,7 +105,7 @@ final class TagTextRenderer {
         return new Label(text.toString(), spans);
     }
 
-    static void draw(Graphics2D canvas, List<Label> labels, int startX, int width, int height) {
+    static void draw(Graphics2D canvas, List<Label> labels, int startX, int width, int height, boolean centerInk) {
         Graphics2D g = (Graphics2D) canvas.create();
         try {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
@@ -118,25 +123,41 @@ final class TagTextRenderer {
                 split++;
                 x = end + LABEL_GAP;
             }
-            FontMetrics metrics = g.getFontMetrics();
+            if (layouts.isEmpty()) return;
             boolean wrap = split < layouts.size();
+            FontMetrics metrics = g.getFontMetrics();
             int baseline = (height - metrics.getHeight() - (wrap ? ROW_STEP : 0)) / 2 + metrics.getAscent();
-            drawRow(g, layouts.subList(0, split), startX, baseline, metrics);
+            // 文字先倒转。普通标签沿用行框中心，规范化侧标按实际字形的总高度居中。
+            double flippedBaseline = centerInk ? centeredBaseline(layouts, split, height)
+                    : baseline - 2 * metrics.getAscent() + metrics.getHeight();
+            drawRow(g, layouts.subList(0, split), startX, flippedBaseline);
             if (wrap) {
-                drawRow(g, layouts.subList(split, layouts.size()), startX, baseline + ROW_STEP, metrics);
+                drawRow(g, layouts.subList(split, layouts.size()), startX, flippedBaseline + ROW_STEP);
             }
         } finally {
             g.dispose();
         }
     }
 
-    private static void drawRow(Graphics2D g, List<TextLayout> row, int x, int baseline, FontMetrics metrics) {
+    private static double centeredBaseline(List<TextLayout> layouts, int split, int height) {
+        double top = Double.POSITIVE_INFINITY;
+        double bottom = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < layouts.size(); i++) {
+            var bounds = layouts.get(i).getBounds();
+            int offset = i < split ? 0 : ROW_STEP;
+            top = Math.min(top, offset - bounds.getMaxY());
+            bottom = Math.max(bottom, offset - bounds.getMinY());
+        }
+        return (height - (bottom - top)) / 2 - top;
+    }
+
+    private static void drawRow(Graphics2D g, List<TextLayout> row, int x, double flippedBaseline) {
         AffineTransform original = g.getTransform();
-        double centerY = baseline - metrics.getAscent() + metrics.getHeight() / 2.0;
         for (TextLayout layout : row) {
             int width = (int) Math.ceil(layout.getAdvance());
-            g.rotate(Math.PI, x + width / 2.0, centerY);
-            layout.draw(g, x, baseline);
+            g.translate(x + width, flippedBaseline);
+            g.scale(-1, -1);
+            layout.draw(g, 0, 0);
             g.setTransform(original);
             x += width + LABEL_GAP;
         }
